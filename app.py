@@ -1,5 +1,5 @@
 """
-ValuePickr Forum Intelligence System - Main App
+ValuePickr Forum Intelligence - Chat Interface
 """
 import streamlit as st
 import sys
@@ -9,12 +9,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from database.db import Database
+from database.queries import PostQueries
 
 # Page config
 st.set_page_config(
-    page_title="ValuePickr Intelligence",
-    page_icon="📈",
-    layout="wide"
+    page_title="ValuePickr Chat",
+    page_icon="💬",
+    layout="centered"
 )
 
 # Initialize database
@@ -22,9 +23,18 @@ st.set_page_config(
 def get_db():
     return Database()
 
+# Initialize RAG chain (lazy load to handle missing API key gracefully)
+@st.cache_resource
+def get_rag_chain():
+    try:
+        from rag.chain import RAGChain
+        return RAGChain()
+    except Exception as e:
+        return None
+
 # Header
-st.title("📈 ValuePickr Forum Intelligence")
-st.markdown("Extract insights from ValuePickr forum discussions about Indian stocks.")
+st.title("💬 ValuePickr Chat")
+st.caption("Ask questions about Indian stock discussions from ValuePickr forum")
 
 # Check if data exists
 try:
@@ -35,123 +45,94 @@ except Exception:
     has_data = False
     stats = {}
 
-# Main content
+# No data state
 if not has_data:
-    st.warning("No data found! Please run the scraper first to fetch forum data.")
+    st.warning("No forum data found. Run the scraper first:")
+    st.code("python -m scraper.smart_scraper", language="bash")
+    st.stop()
 
-    st.markdown("""
-    ### Getting Started
+# Initialize chat history
+if "messages" not in st.session_state:
+    st.session_state.messages = []
 
-    1. **Install Dependencies** (requires Python 3.10-3.12):
-       ```bash
-       pip install -r requirements.txt
-       ```
-
-    2. **Run the Smart Scraper**:
-       ```bash
-       python -m scraper.smart_scraper
-       ```
-
-    3. **Start the App**:
-       ```bash
-       streamlit run app.py
-       ```
-    """)
-
-else:
-    # Dashboard with stats
-    st.header("Dashboard")
-
-    col1, col2, col3, col4 = st.columns(4)
-
-    with col1:
-        st.metric("Topics", stats.get('topics', 0))
-
-    with col2:
-        st.metric("Posts", stats.get('posts', 0))
-
-    with col3:
-        st.metric("Stocks Tracked", stats.get('stocks', 0))
-
-    with col4:
-        st.metric("Stock Mentions", stats.get('stock_mentions', 0))
-
-    st.divider()
-
-    # Feature cards
-    st.header("Features")
-
-    col1, col2, col3 = st.columns(3)
-
-    with col1:
-        with st.container(border=True):
-            st.subheader("💬 Chat")
-            st.markdown("""
-            Ask questions about stock discussions in natural language.
-
-            **Examples:**
-            - What do members think about IDFC First Bank?
-            - What are the risks of gold loan companies?
-            - Summarize discussions about D-Mart valuation
-            """)
-            st.page_link("pages/1_Chat.py", label="Go to Chat", icon="💬")
-
-    with col2:
-        with st.container(border=True):
-            st.subheader("📊 Stock Research")
-            st.markdown("""
-            View all stocks mentioned on the forum with extracted metrics.
-
-            **Features:**
-            - Search stocks by name
-            - View PE, ROE, EPS and other metrics
-            - See recent mentions with context
-            """)
-            st.page_link("pages/2_Stocks.py", label="Go to Stocks", icon="📊")
-
-    with col3:
-        with st.container(border=True):
-            st.subheader("📈 Activity Tracker")
-            st.markdown("""
-            Monitor forum activity and trending discussions.
-
-            **Features:**
-            - Trending stocks by mentions
-            - Most active topics
-            - Top contributors
-            """)
-            st.page_link("pages/3_Tracker.py", label="Go to Tracker", icon="📈")
-
-# Sidebar
+# Sidebar with stats and settings
 with st.sidebar:
-    st.header("About")
-    st.markdown("""
-    This tool helps you research stocks discussed on the
-    [ValuePickr Forum](https://forum.valuepickr.com/).
-
-    **Data Sources:**
-    - Stock Opportunities category
-    - Recent discussions (last 2 years)
-
-    **Extracted Data:**
-    - Stock names and mentions
-    - Financial metrics (PE, ROE, etc.)
-    - Discussion context
-    """)
+    st.header("Stats")
+    col1, col2 = st.columns(2)
+    with col1:
+        st.metric("Posts", stats.get('posts', 0))
+        st.metric("Stocks", stats.get('stocks', 0))
+    with col2:
+        st.metric("Topics", stats.get('topics', 0))
+        st.metric("Mentions", stats.get('stock_mentions', 0))
 
     st.divider()
 
-    st.header("Quick Stats")
-    if has_data:
-        st.caption(f"📝 {stats.get('posts', 0)} posts indexed")
-        st.caption(f"📊 {stats.get('stocks', 0)} stocks tracked")
-        st.caption(f"💬 {stats.get('stock_mentions', 0)} mentions extracted")
-        st.caption(f"📈 {stats.get('financials', 0)} metrics extracted")
+    # RAG status
+    rag_chain = get_rag_chain()
+    if rag_chain:
+        st.success("RAG: Connected")
     else:
-        st.caption("No data loaded yet")
+        st.warning("RAG: Unavailable (check GROQ_API_KEY)")
+        st.caption("Using keyword search as fallback")
 
     st.divider()
 
-    if st.button("Refresh Data", type="secondary"):
-        st.cache_resource.clear()
+    if st.button("Clear Chat"):
+        st.session_state.messages = []
         st.rerun()
+
+    st.divider()
+    st.caption("Data from [ValuePickr Forum](https://forum.valuepickr.com/)")
+
+# Display chat history
+for message in st.session_state.messages:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
+
+# Chat input
+if prompt := st.chat_input("Ask about stocks discussed on ValuePickr..."):
+    # Add user message
+    st.session_state.messages.append({"role": "user", "content": prompt})
+
+    with st.chat_message("user"):
+        st.markdown(prompt)
+
+    # Generate response
+    with st.chat_message("assistant"):
+        with st.spinner("Searching forum discussions..."):
+            rag_chain = get_rag_chain()
+
+            if rag_chain:
+                # Use RAG for intelligent answers
+                result = rag_chain.query(prompt, n_results=5)
+                response = result["answer"]
+
+                # Add sources if available
+                if result.get("sources"):
+                    response += "\n\n**Sources:**\n"
+                    for src in result["sources"][:3]:
+                        if src.get("url"):
+                            response += f"- [{src['title']}]({src['url']})\n"
+                        else:
+                            response += f"- {src['title']} by {src['author']}\n"
+            else:
+                # Fallback to keyword search
+                post_queries = PostQueries(db)
+                posts = post_queries.search_posts(prompt, limit=5)
+
+                if posts:
+                    response = f"Found {len(posts)} relevant discussions:\n\n"
+                    for i, post in enumerate(posts[:5], 1):
+                        response += f"**{i}. {post.get('topic_title', 'Unknown')}**\n"
+                        response += f"*By {post.get('username', 'unknown')}*\n\n"
+                        content = post.get('content', '')[:300]
+                        response += f"> {content}...\n\n"
+                        if post.get('topic_url'):
+                            response += f"[Read more]({post['topic_url']})\n\n"
+                else:
+                    response = "I couldn't find relevant discussions. Try different keywords."
+
+            st.markdown(response)
+
+    st.session_state.messages.append({"role": "assistant", "content": response})
