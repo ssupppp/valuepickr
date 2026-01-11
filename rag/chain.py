@@ -40,24 +40,21 @@ class RAGChain:
 
     def _build_prompt(self, question: str, context: str) -> str:
         """Build the prompt for the LLM"""
-        return f"""You are a helpful assistant that answers questions about stock discussions from the ValuePickr forum.
+        return f"""You are a research assistant that ONLY summarizes ValuePickr forum discussions.
 
-Use ONLY the following forum discussions to answer the question. If the information isn't in the provided context, say so.
-Always cite which source(s) you used by mentioning the topic title or author.
+STRICT RULES:
+- You can ONLY use information from the forum posts provided below
+- NEVER use your general knowledge about stocks, companies, or markets
+- If the forum posts don't contain relevant information, say "The forum discussions don't cover this topic"
+- Every claim must be attributed to a specific forum post (mention author or topic)
+- Do not speculate or add information not present in the sources
 
-Forum Discussions:
+Forum Posts:
 {context}
 
 Question: {question}
 
-Instructions:
-- Answer based ONLY on the provided forum discussions
-- Be concise but comprehensive
-- Mention specific insights, opinions, or data points from the discussions
-- If multiple viewpoints exist, present them
-- At the end, list the source URLs so the user can read more
-
-Answer:"""
+Respond by summarizing ONLY what forum members said. If the posts don't answer the question, say so clearly."""
 
     def query(self, question: str, n_results: int = 5, category_filter: Optional[str] = None) -> dict:
         """
@@ -89,10 +86,10 @@ Answer:"""
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=[
-                    {"role": "system", "content": "You are a helpful investment research assistant."},
+                    {"role": "system", "content": "You summarize forum discussions. You have no knowledge outside the provided text. Never add external information."},
                     {"role": "user", "content": prompt}
                 ],
-                temperature=0.3,
+                temperature=0.1,
                 max_tokens=1000
             )
 
