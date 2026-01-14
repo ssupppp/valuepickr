@@ -9,7 +9,10 @@ from chromadb.utils import embedding_functions
 
 
 class VectorStore:
-    def __init__(self, persist_dir: str = "data/chromadb", collection_name: str = "valuepickr"):
+    def __init__(self, persist_dir: str = None, collection_name: str = "valuepickr"):
+        # Use absolute path relative to this file
+        if persist_dir is None:
+            persist_dir = Path(__file__).parent.parent / "data" / "chromadb"
         self.persist_dir = Path(persist_dir)
         self.persist_dir.mkdir(parents=True, exist_ok=True)
 

@@ -2,6 +2,7 @@
 RAG Chain - connects vector search with LLM for question answering
 """
 import os
+import json
 from typing import Optional
 from groq import Groq
 from dotenv import load_dotenv
@@ -20,7 +21,7 @@ class RAGChain:
             raise ValueError("GROQ_API_KEY not found in environment variables")
 
         self.client = Groq(api_key=api_key)
-        self.model = "llama-3.1-70b-versatile"  # Fast and capable
+        self.model = "llama-3.3-70b-versatile"
 
     def _build_context(self, results: list) -> str:
         """Build context string from search results"""
@@ -38,33 +39,46 @@ class RAGChain:
 
         return "\n---\n".join(context_parts)
 
-    def _build_prompt(self, question: str, context: str) -> str:
-        """Build the prompt for the LLM"""
-        return f"""You are a helpful assistant that answers questions about stock discussions from the ValuePickr forum.
+    def _build_structured_prompt(self, question: str, context: str) -> str:
+        """Build prompt for structured stock analysis output"""
+        return f"""You are an expert investment research assistant analyzing discussions from the ValuePickr forum (India's premier value investing community).
 
-Use ONLY the following forum discussions to answer the question. If the information isn't in the provided context, say so.
-Always cite which source(s) you used by mentioning the topic title or author.
+Analyze the following forum discussions and provide a structured response.
 
 Forum Discussions:
 {context}
 
-Question: {question}
+User Question: {question}
 
-Instructions:
-- Answer based ONLY on the provided forum discussions
-- Be concise but comprehensive
-- Mention specific insights, opinions, or data points from the discussions
-- If multiple viewpoints exist, present them
-- At the end, list the source URLs so the user can read more
+IMPORTANT: Respond in valid JSON format with this exact structure:
+{{
+    "stock_name": "Name of the primary stock being discussed (or 'Multiple Stocks' or 'General Discussion')",
+    "sentiment": "bullish" | "bearish" | "mixed" | "neutral",
+    "quick_take": "One compelling sentence summarizing the community's view",
+    "bull_case": ["Point 1 supporting the stock", "Point 2", "Point 3"],
+    "bear_case": ["Risk or concern 1", "Risk 2", "Risk 3"],
+    "key_metrics": {{"metric_name": "value"}},
+    "detailed_analysis": "2-3 paragraph detailed analysis based on the discussions",
+    "not_enough_data": false
+}}
 
-Answer:"""
+Rules:
+1. Base your analysis ONLY on the provided forum discussions
+2. If the question is not about a specific stock, adapt the format appropriately
+3. If there's not enough relevant data, set "not_enough_data" to true and explain in detailed_analysis
+4. Extract any financial metrics mentioned (PE, ROE, growth rates, etc.)
+5. Be specific - cite authors and their opinions
+6. Keep bull_case and bear_case to 2-4 points each
+7. Ensure valid JSON - escape quotes properly
 
-    def query(self, question: str, n_results: int = 5, category_filter: Optional[str] = None) -> dict:
+JSON Response:"""
+
+    def query(self, question: str, n_results: int = 6, category_filter: Optional[str] = None) -> dict:
         """
-        Answer a question using RAG
+        Answer a question using RAG with structured output
 
         Returns:
-            dict with 'answer' and 'sources'
+            dict with structured analysis
         """
         # Step 1: Retrieve relevant chunks
         results = self.vectorstore.search(
@@ -75,33 +89,71 @@ Answer:"""
 
         if not results:
             return {
-                "answer": "I couldn't find any relevant discussions in the forum for your question.",
+                "stock_name": "Unknown",
+                "sentiment": "neutral",
+                "quick_take": "No relevant discussions found in the forum.",
+                "bull_case": [],
+                "bear_case": [],
+                "key_metrics": {},
+                "detailed_analysis": "I couldn't find any relevant discussions in the forum for your question. Try asking about specific stocks discussed on ValuePickr.",
+                "not_enough_data": True,
                 "sources": []
             }
 
         # Step 2: Build context
         context = self._build_context(results)
 
-        # Step 3: Generate answer
-        prompt = self._build_prompt(question, context)
+        # Step 3: Generate structured answer
+        prompt = self._build_structured_prompt(question, context)
 
         try:
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=[
-                    {"role": "system", "content": "You are a helpful investment research assistant."},
+                    {"role": "system", "content": "You are a financial research assistant. Always respond with valid JSON only, no markdown or extra text."},
                     {"role": "user", "content": prompt}
                 ],
-                temperature=0.3,
-                max_tokens=1000
+                temperature=0.2,
+                max_tokens=1500
             )
 
-            answer = response.choices[0].message.content
+            raw_response = response.choices[0].message.content.strip()
 
+            # Clean up response - remove markdown code blocks if present
+            if raw_response.startswith("```"):
+                raw_response = raw_response.split("```")[1]
+                if raw_response.startswith("json"):
+                    raw_response = raw_response[4:]
+            raw_response = raw_response.strip()
+
+            # Parse JSON
+            parsed = json.loads(raw_response)
+
+        except json.JSONDecodeError as e:
+            # Fallback to unstructured response
+            parsed = {
+                "stock_name": "Analysis",
+                "sentiment": "neutral",
+                "quick_take": "Analysis completed",
+                "bull_case": [],
+                "bear_case": [],
+                "key_metrics": {},
+                "detailed_analysis": raw_response if 'raw_response' in dir() else str(e),
+                "not_enough_data": False
+            }
         except Exception as e:
-            answer = f"Error generating response: {str(e)}"
+            parsed = {
+                "stock_name": "Error",
+                "sentiment": "neutral",
+                "quick_take": "An error occurred",
+                "bull_case": [],
+                "bear_case": [],
+                "key_metrics": {},
+                "detailed_analysis": f"Error generating response: {str(e)}",
+                "not_enough_data": True
+            }
 
-        # Step 4: Format sources
+        # Add sources
         sources = []
         for r in results:
             meta = r["metadata"]
@@ -111,18 +163,13 @@ Answer:"""
                 "url": meta.get("url", "")
             })
 
-        return {
-            "answer": answer,
-            "sources": sources
-        }
+        parsed["sources"] = sources
+        return parsed
 
 
 if __name__ == "__main__":
     # Test the RAG chain
     chain = RAGChain()
 
-    result = chain.query("What do forum members think about banking stocks?")
-    print("Answer:", result["answer"])
-    print("\nSources:")
-    for s in result["sources"]:
-        print(f"  - {s['title']} by {s['author']}")
+    result = chain.query("What do forum members think about IDFC First Bank?")
+    print(json.dumps(result, indent=2))
